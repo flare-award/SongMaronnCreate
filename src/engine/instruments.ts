@@ -120,6 +120,16 @@ export function playSnare(ctx: BaseAudioContext, dest: AudioNode, t: number, vel
 }
 
 export function playClap(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number, c: ClapTone) {
+  // "тело" клэпа — низ, который делает его жирным, а не игрушечным
+  const body = ctx.createBufferSource();
+  body.buffer = getNoiseBuffer(ctx);
+  const bodyBp = ctx.createBiquadFilter();
+  bodyBp.type = 'bandpass';
+  bodyBp.frequency.value = 640;
+  bodyBp.Q.value = 1.1;
+  const bodyG = env(ctx, t + (c.spreadMs / 1000) * (c.bursts - 1), 0.001, vel * 0.42, 0.11);
+  body.connect(bodyBp).connect(bodyG).connect(dest);
+  body.start(t, 0.9, 0.25);
   for (let i = 0; i < c.bursts; i++) {
     const noise = ctx.createBufferSource();
     noise.buffer = getNoiseBuffer(ctx);
@@ -137,7 +147,7 @@ export function playClap(ctx: BaseAudioContext, dest: AudioNode, t: number, vel:
 
 export function playHat(
   ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number,
-  h: HatTone, hatBuffer: AudioBuffer, open = false,
+  h: HatTone, hatBuffer: AudioBuffer, open = false, pan = 0,
 ) {
   const src = ctx.createBufferSource();
   src.buffer = hatBuffer;
@@ -150,7 +160,14 @@ export function playHat(
   peak.gain.value = 4;
   const dur = open ? h.openDecay : h.decay;
   const g = env(ctx, t, 0.001, vel * 0.5, dur);
-  src.connect(hp).connect(peak).connect(g).connect(dest);
+  src.connect(hp).connect(peak).connect(g);
+  if (pan !== 0) {
+    const pn = ctx.createStereoPanner();
+    pn.pan.value = pan;
+    g.connect(pn).connect(dest);
+  } else {
+    g.connect(dest);
+  }
   src.start(t, 0.05, dur + 0.08);
 }
 
@@ -493,6 +510,42 @@ export function playLead(
       o1.start(t); o1.stop(t + dur + 1);
       o2.start(t); o2.stop(t + dur + 1);
       o3.start(t); o3.stop(t + 0.2);
+      break;
+    }
+    case 'piano': {
+      // тёмное трэп-пиано: расстроенные слои + молоточек + закрывающийся фильтр
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(Math.min(9000, f * 7 * bright), t);
+      lp.frequency.exponentialRampToValueAtTime(Math.max(500, f * 2.2), t + 0.55);
+      const g = env(ctx, t, 0.003, vel * 0.52 * level, Math.max(1.1, Math.min(2.2, dur * 0.9)));
+      const layers: [number, number, number, OscillatorType][] = [
+        [1, -4, 1, 'triangle'],
+        [1, 4, 0.8, 'triangle'],
+        [2, 0, 0.3, 'sine'],
+        [3.004, 0, 0.1, 'sine'],
+      ];
+      for (const [mult, det, amp, type] of layers) {
+        const o = ctx.createOscillator();
+        o.type = type;
+        o.frequency.value = f * mult;
+        o.detune.value = det;
+        const og = ctx.createGain();
+        og.gain.setValueAtTime(amp, t);
+        if (mult > 1) og.gain.setTargetAtTime(amp * 0.15, t, 0.22);
+        o.connect(og).connect(lp);
+        o.start(t); o.stop(t + dur + 1.6);
+      }
+      const hammer = ctx.createBufferSource();
+      hammer.buffer = getNoiseBuffer(ctx);
+      const hbp = ctx.createBiquadFilter();
+      hbp.type = 'bandpass';
+      hbp.frequency.value = Math.min(7500, f * 6);
+      hbp.Q.value = 0.9;
+      const hg = env(ctx, t, 0.001, vel * 0.1, 0.018);
+      hammer.connect(hbp).connect(hg).connect(dest);
+      hammer.start(t, 0.7, 0.04);
+      lp.connect(g).connect(dest);
       break;
     }
     case 'darksynth': {

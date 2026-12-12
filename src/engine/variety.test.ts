@@ -74,6 +74,52 @@ describe('палитра тембров', () => {
   });
 });
 
+describe('пение меняет не только ноты, но и сам саунд', () => {
+  it('одинаковый seed + разное пение → разные тембры/сетка (fingerprint подмешан в ГСЧ)', () => {
+    const lowSlow = baseAnalysis({
+      medianMidi: 50,
+      quantized: [
+        { step: 0, steps: 6, midi: 50, velocity: 0.7 },
+        { step: 16, steps: 6, midi: 53, velocity: 0.6 },
+        { step: 32, steps: 8, midi: 48, velocity: 0.7 },
+        { step: 48, steps: 10, midi: 50, velocity: 0.8 },
+      ],
+    });
+    const highFast = baseAnalysis({
+      medianMidi: 76,
+      quantized: [
+        { step: 0, steps: 2, midi: 76, velocity: 0.9 },
+        { step: 3, steps: 2, midi: 79, velocity: 0.8 },
+        { step: 6, steps: 2, midi: 76, velocity: 0.9 },
+        { step: 10, steps: 3, midi: 81, velocity: 0.9 },
+        { step: 16, steps: 2, midi: 79, velocity: 0.8 },
+        { step: 20, steps: 2, midi: 76, velocity: 0.7 },
+        { step: 26, steps: 4, midi: 74, velocity: 0.9 },
+        { step: 36, steps: 3, midi: 76, velocity: 0.8 },
+        { step: 44, steps: 4, midi: 72, velocity: 0.7 },
+        { step: 52, steps: 6, midi: 76, velocity: 0.9 },
+      ],
+    });
+    const opts = { style: 'ru-trap' as const, references: [], mood: 'auto' as const, seed: 77 };
+    const a = compose(lowSlow, opts);
+    const b = compose(highFast, opts);
+    // палитры обязаны отличаться целиком (а не только мелодия)
+    expect(JSON.stringify(a.palette)).not.toBe(JSON.stringify(b.palette));
+    // и ударные паттерны тоже
+    const drumsA = a.events.filter((e) => e.group === 'drums').map((e) => `${e.instrument}@${e.step % 64}`).join('|');
+    const drumsB = b.events.filter((e) => e.group === 'drums').map((e) => `${e.instrument}@${e.step % 64}`).join('|');
+    expect(drumsA).not.toBe(drumsB);
+  });
+
+  it('при этом одинаковое пение + одинаковый seed остаются детерминированными', () => {
+    const opts = { style: 'ru-trap' as const, references: [], mood: 'auto' as const, seed: 77 };
+    const s1 = compose(baseAnalysis(), opts);
+    const s2 = compose(baseAnalysis(), opts);
+    expect(JSON.stringify(s1.events)).toBe(JSON.stringify(s2.events));
+    expect(JSON.stringify(s1.palette)).toBe(JSON.stringify(s2.palette));
+  });
+});
+
 describe('ритм пения управляет ударными', () => {
   it('buildSingProfile находит онсеты и паузы', () => {
     const melody: QuantNote[] = [
@@ -147,7 +193,7 @@ describe('темп реально меняет грув', () => {
     };
     const f = firstSteps(fast);
     const s = firstSteps(slow);
-    expect(f[1] - f[0]).toBe(4);
-    expect(s[1] - s[0]).toBe(2);
+    expect(Math.round(f[1] - f[0])).toBe(4);
+    expect(Math.round(s[1] - s[0])).toBe(2);
   });
 });

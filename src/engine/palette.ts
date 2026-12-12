@@ -90,12 +90,13 @@ export interface Palette {
 
 /** Пулы лид-тембров по стилям: основной тип стиля — лишь приоритет, не константа. */
 const LEAD_POOLS: Record<string, [LeadType, number][]> = {
-  bell: [['bell', 5], ['pluck', 2], ['keys', 2], ['darksynth', 1.5], ['flute', 0.7]],
-  pluck: [['pluck', 5], ['bell', 2], ['saw', 1.5], ['darksynth', 1.5], ['keys', 1]],
+  piano: [['piano', 5], ['bell', 2.5], ['pluck', 2], ['darksynth', 1.2], ['keys', 1]],
+  bell: [['bell', 5], ['piano', 2.5], ['pluck', 2], ['keys', 1.5], ['darksynth', 1.5], ['flute', 0.7]],
+  pluck: [['pluck', 5], ['piano', 2], ['bell', 2], ['saw', 1.5], ['darksynth', 1.5]],
   saw: [['saw', 5], ['darksynth', 2.5], ['pluck', 1.5], ['bell', 1]],
-  keys: [['keys', 5], ['bell', 2], ['pluck', 1.5], ['flute', 1]],
-  flute: [['flute', 5], ['keys', 2], ['bell', 2]],
-  darksynth: [['darksynth', 5], ['bell', 2], ['saw', 2], ['pluck', 1]],
+  keys: [['keys', 5], ['piano', 3], ['bell', 2], ['pluck', 1.5], ['flute', 1]],
+  flute: [['flute', 5], ['keys', 2], ['bell', 2], ['piano', 1.5]],
+  darksynth: [['darksynth', 5], ['piano', 2], ['bell', 2], ['saw', 2], ['pluck', 1]],
 };
 
 const PAD_POOLS: Record<string, [PadType, number][]> = {

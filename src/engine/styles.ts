@@ -30,7 +30,7 @@ export type ReferenceId =
   | 'dabbackwood';
 
 export type PadType = 'dark' | 'warm' | 'airy' | 'keys' | 'choir' | 'none';
-export type LeadType = 'bell' | 'pluck' | 'saw' | 'flute' | 'keys' | 'darksynth';
+export type LeadType = 'bell' | 'pluck' | 'saw' | 'flute' | 'keys' | 'darksynth' | 'piano';
 export type BassType = 'sub808' | 'round' | 'reese';
 
 export interface StyleParams {
@@ -78,7 +78,7 @@ export const STYLES: StyleDef[] = [
       bpmRange: [130, 165], halfTime: true, swing: 0.04, hatDensity: 0.72,
       rollChance: 0.3, openHatChance: 0.18, percDensity: 0.35,
       bassType: 'sub808', bassBusy: 0.55, glideChance: 0.35,
-      padType: 'dark', leadType: 'bell', leadOctave: 1, counterMelody: true,
+      padType: 'dark', leadType: 'piano', leadOctave: 1, counterMelody: true,
       darkness: 0.7, energy: 0.65, crackle: false, stereoWidth: 0.7, kickDensity: 0.5,
     },
   },
@@ -199,7 +199,7 @@ export const REFERENCES: ReferenceDef[] = [
     id: 'og-buda',
     label: 'OG Buda',
     hint: 'Расслабленный мелодичный флекс',
-    mod: { energy: 0.5, swing: 0.1, hatDensity: 0.55, padType: 'warm', leadType: 'keys', darkness: 0.5, bassBusy: 0.45 },
+    mod: { energy: 0.5, swing: 0.1, hatDensity: 0.55, padType: 'warm', leadType: 'piano', darkness: 0.5, bassBusy: 0.45 },
   },
   {
     id: 'aarne',

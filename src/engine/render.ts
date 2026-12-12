@@ -14,11 +14,11 @@ import { mulberry32 } from '../lib/random';
 export const RENDER_SAMPLE_RATE = 44100;
 
 const GROUP_GAINS: Record<TrackGroup, number> = {
-  drums: 0.9,
+  drums: 0.92,
   bass: 0.85,
-  harmony: 0.5,
-  lead: 0.62,
-  fx: 0.5,
+  harmony: 0.3,
+  lead: 0.48,
+  fx: 0.38,
 };
 
 export interface RenderOptions {
@@ -57,13 +57,13 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
 
   /* -------- мастер-цепочка -------- */
   const master = ctx.createGain();
-  master.gain.value = 0.92;
+  master.gain.value = 0.62;
   const busComp = ctx.createDynamicsCompressor();
-  busComp.threshold.value = -14;
-  busComp.knee.value = 8;
-  busComp.ratio.value = 3;
-  busComp.attack.value = 0.01;
-  busComp.release.value = 0.18;
+  busComp.threshold.value = -11;
+  busComp.knee.value = 10;
+  busComp.ratio.value = 2.2;
+  busComp.attack.value = 0.012;
+  busComp.release.value = 0.2;
   const limiter = ctx.createDynamicsCompressor();
   limiter.threshold.value = -2.5;
   limiter.knee.value = 0;
@@ -74,14 +74,41 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
   highshelf.type = 'highshelf';
   highshelf.frequency.value = 9000;
   highshelf.gain.value = pal.airDb;
-  master.connect(highshelf).connect(busComp).connect(limiter).connect(ctx.destination);
+  // мягкая сатурация мастера — "клей", убирает синтетическую стерильность
+  const softclip = ctx.createWaveShaper();
+  {
+    const n = 2048;
+    const curve = new Float32Array(n);
+    const drive = 1.15;
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * 2 - 1;
+      curve[i] = Math.tanh(x * drive) / Math.tanh(drive);
+    }
+    softclip.curve = curve;
+    softclip.oversample = '2x';
+  }
+  // трим после лимитера: DynamicsCompressor даёт makeup-гейн, пик уходит выше 1
+  const trim = ctx.createGain();
+  trim.gain.value = 0.78;
+  master.connect(highshelf).connect(busComp).connect(softclip).connect(limiter).connect(trim).connect(ctx.destination);
 
   /* -------- групповые шины -------- */
   const groups = {} as Record<TrackGroup, GainNode>;
   for (const g of ['drums', 'bass', 'harmony', 'lead', 'fx'] as TrackGroup[]) {
     const node = ctx.createGain();
     node.gain.value = GROUP_GAINS[g];
-    node.connect(master);
+    if (g === 'harmony') {
+      // пэды не лезут в зону 808 и не "стеклят" сверху
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 150;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 5200;
+      node.connect(hp).connect(lp).connect(master);
+    } else {
+      node.connect(master);
+    }
     groups[g] = node;
   }
 
@@ -93,20 +120,48 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
   verb.connect(verbGain).connect(master);
 
   const leadSend = ctx.createGain();
-  leadSend.gain.value = 0.22 + score.params.stereoWidth * 0.1;
+  leadSend.gain.value = 0.3 + score.params.stereoWidth * 0.1;
   groups.lead.connect(leadSend).connect(verb);
   const harmSend = ctx.createGain();
-  harmSend.gain.value = 0.18;
+  harmSend.gain.value = 0.22;
   groups.harmony.connect(harmSend).connect(verb);
   const snareSend = ctx.createGain();
-  snareSend.gain.value = 0.08;
+  snareSend.gain.value = 0.09;
   groups.drums.connect(snareSend).connect(verb);
 
+  /* -------- пинг-понг дилэй "восьмая с точкой" для лида --------
+     Главный приём, из-за которого мелодия звучит как продакшн,
+     а не как игровой синтезатор. */
+  {
+    const delayTime = score.stepSec * 3; // 3 шестнадцатых = восьмая с точкой
+    const dl = ctx.createDelay(3);
+    dl.delayTime.value = delayTime;
+    const dr = ctx.createDelay(3);
+    dr.delayTime.value = delayTime * (score.params.swing > 0.1 ? 1.5 : 1);
+    const fb = ctx.createGain();
+    fb.gain.value = 0.34;
+    const tone = ctx.createBiquadFilter();
+    tone.type = 'bandpass';
+    tone.frequency.value = 1700;
+    tone.Q.value = 0.35;
+    const pl = ctx.createStereoPanner();
+    pl.pan.value = -0.65 * score.params.stereoWidth;
+    const pr = ctx.createStereoPanner();
+    pr.pan.value = 0.65 * score.params.stereoWidth;
+    const send = ctx.createGain();
+    send.gain.value = pal.lead.echo ? 0.34 : 0.18;
+    groups.lead.connect(send).connect(dl);
+    dl.connect(pl).connect(master);
+    dl.connect(dr);
+    dr.connect(pr).connect(master);
+    dr.connect(tone).connect(fb).connect(dl);
+  }
+
   /* -------- сайдчейн-дакинг от киков -------- */
+  const sortedKicks = [...new Set(score.kickSteps)].sort((a, b) => a - b);
   if (score.params.bassType === 'sub808' || score.params.energy > 0.5) {
     const duckTargets = [groups.harmony, groups.fx];
     const duckDepth = 0.45;
-    const sortedKicks = [...new Set(score.kickSteps)].sort((a, b) => a - b);
     for (const target of duckTargets) {
       const base = target.gain.value;
       for (const ks of sortedKicks) {
@@ -116,6 +171,17 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
         target.gain.linearRampToValueAtTime(base * (1 - duckDepth), t + 0.012);
         target.gain.linearRampToValueAtTime(base, t + 0.22);
       }
+    }
+  }
+  // кик продавливает 808 — классический трэп-панч (быстрый дип)
+  if (score.params.bassType === 'sub808') {
+    const base = groups.bass.gain.value;
+    for (const ks of sortedKicks) {
+      const t = ks * score.stepSec;
+      if (t <= 0.02) continue;
+      groups.bass.gain.setValueAtTime(base, Math.max(0, t - 0.008));
+      groups.bass.gain.linearRampToValueAtTime(base * 0.45, t + 0.01);
+      groups.bass.gain.linearRampToValueAtTime(base, t + 0.11);
     }
   }
 
@@ -144,8 +210,12 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
       case 'kick': playKick(ctx, dest, t, vel, pal.kick); break;
       case 'snare': playSnare(ctx, dest, t, vel, pal.snare); break;
       case 'clap': playClap(ctx, dest, t, vel, pal.clap); break;
-      case 'hat': playHat(ctx, dest, t, vel, pal.hat, hatBuffer, false); break;
-      case 'openhat': playHat(ctx, dest, t, vel, pal.hat, hatBuffer, true); break;
+      case 'hat': {
+        const pan = ((Math.round(e.step * 2) % 5) - 2) * 0.09 * score.params.stereoWidth;
+        playHat(ctx, dest, t, vel, pal.hat, hatBuffer, false, pan);
+        break;
+      }
+      case 'openhat': playHat(ctx, dest, t, vel, pal.hat, hatBuffer, true, 0.15 * score.params.stereoWidth); break;
       case 'rim': playRim(ctx, dest, t, vel); break;
       case 'shaker': playShaker(ctx, dest, t, vel); break;
       case 'bass808':

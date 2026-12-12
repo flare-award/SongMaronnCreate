@@ -57,7 +57,7 @@ describe('compose', () => {
     const verseA = score.sections.find((s) => s.name === 'verseA')!;
     const inFirstLoop = lead
       .filter((e) => e.step >= verseA.startBar * 16 && e.step < (verseA.startBar + a.loopBars) * 16)
-      .map((e) => e.step - verseA.startBar * 16)
+      .map((e) => Math.round(e.step - verseA.startBar * 16)) // хуманизация даёт микросдвиги < 0.1 шага
       .sort((x, y) => x - y);
     expect(inFirstLoop).toEqual(a.quantized.map((q) => q.step));
   });

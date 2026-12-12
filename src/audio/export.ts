@@ -3,8 +3,8 @@
  * (192/320 кбит/с), версии Original / Slowed / Sped Up (варispeed: скорость+тональность).
  * Рендер полностью повторяет граф воспроизведения — «что слышно, то и скачивается».
  */
-import { encodeWav, audioBufferToWavInput } from '../lib/wav';
-import { encodeMp3 } from '../lib/mp3';
+import { audioBufferToWavInput } from '../lib/wav';
+import EncodeWorker from '../workers/encode.worker?worker';
 import { buildVocalChain, type VocalFxSettings } from './vocalChain';
 import type { MixSettings, VocalClip } from './player';
 import { RENDER_SAMPLE_RATE } from '../engine/render';
@@ -81,18 +81,26 @@ export async function renderVarispeed(buffer: AudioBuffer, rate: number): Promis
 
 export type AudioFormat = 'wav16' | 'wav24' | 'mp3-192' | 'mp3-320';
 
-export function encodeBuffer(buffer: AudioBuffer, format: AudioFormat): Blob {
+/** Кодирование в воркере (MP3 — тяжёлое, интерфейс не блокируется). */
+export function encodeBuffer(buffer: AudioBuffer, format: AudioFormat): Promise<Blob> {
   const input = audioBufferToWavInput(buffer);
-  switch (format) {
-    case 'wav16':
-      return new Blob([encodeWav(input, 16)], { type: 'audio/wav' });
-    case 'wav24':
-      return new Blob([encodeWav(input, 24)], { type: 'audio/wav' });
-    case 'mp3-192':
-      return new Blob([encodeMp3(input, 192) as BlobPart], { type: 'audio/mpeg' });
-    case 'mp3-320':
-      return new Blob([encodeMp3(input, 320) as BlobPart], { type: 'audio/mpeg' });
-  }
+  return new Promise((resolve, reject) => {
+    const worker = new EncodeWorker();
+    const id = Date.now();
+    worker.onmessage = (e: MessageEvent) => {
+      worker.terminate();
+      if (e.data.ok) resolve(new Blob([e.data.payload], { type: e.data.mime }));
+      else reject(new Error(e.data.error));
+    };
+    worker.onerror = (e) => {
+      worker.terminate();
+      reject(new Error(e.message));
+    };
+    worker.postMessage(
+      { id, format, channels: input.channels, sampleRate: input.sampleRate },
+      input.channels.map((c) => c.buffer),
+    );
+  });
 }
 
 export function downloadBlob(blob: Blob, filename: string) {

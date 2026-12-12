@@ -128,9 +128,26 @@ export function pitchCorrect(
   key: Key,
   strength: number,
 ): Float32Array {
+  // YIN гоняем на декимированной копии (~16 кГц) — на порядок быстрее,
+  // точности для вокала достаточно; сдвиг применяем на полной частоте.
+  const D = Math.max(1, Math.floor(sampleRate / 16000));
+  let track = signal;
+  let trackRate = sampleRate;
+  if (D > 1) {
+    const dec = new Float32Array(Math.floor(signal.length / D));
+    for (let i = 0; i < dec.length; i++) {
+      let s = 0;
+      const base = i * D;
+      for (let j = 0; j < D; j++) s += signal[base + j];
+      dec[i] = s / D;
+    }
+    track = dec;
+    trackRate = sampleRate / D;
+  }
   const hop = 256;
-  const frames = medianSmooth(trackPitch(signal, { sampleRate, hopSize: hop, frameSize: 1024 }), 3);
+  const frames = medianSmooth(trackPitch(track, { sampleRate: trackRate, hopSize: hop, frameSize: 1024 }), 3);
   if (frames.length === 0) return signal.slice();
+  const hopFull = hop * D; // шаг кадров в сэмплах полной частоты
 
   // кривая коррекции по кадрам
   const ratios = new Float32Array(frames.length).fill(1);
@@ -160,7 +177,7 @@ export function pitchCorrect(
   for (let i = 0; i < grain; i++) window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / grain);
 
   for (let pos = 0; pos + grain < signal.length; pos += synthesisHop) {
-    const frameIdx = Math.min(frames.length - 1, Math.floor(pos / hop));
+    const frameIdx = Math.min(frames.length - 1, Math.floor(pos / hopFull));
     const ratio = smoothed[frameIdx];
     for (let i = 0; i < grain; i++) {
       const srcPos = pos + i * ratio;

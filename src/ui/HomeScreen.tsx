@@ -179,6 +179,7 @@ export function HomeScreen() {
   const beginRecording = useStore((s) => s.beginMelodyRecording);
   const stopRecording = useStore((s) => s.stopMelodyRecording);
   const discard = useStore((s) => s.discardRecording);
+  const cancelCountdown = useStore((s) => s.cancelCountdown);
   const generate = useStore((s) => s.generateBeat);
   const openProject = useStore((s) => s.openProject);
   const removeProject = useStore((s) => s.removeProject);
@@ -224,6 +225,7 @@ export function HomeScreen() {
             <div className="recpanel">
               <Countdown onDone={beginRecording} />
               <span className="label">Приготовься петь</span>
+              <button className="btn btn--ghost btn--sm" onClick={cancelCountdown}>Отмена</button>
             </div>
           </section>
         )}

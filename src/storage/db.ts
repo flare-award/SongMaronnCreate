@@ -23,6 +23,7 @@ export interface ProjectMeta {
   clip: VocalClip | null;
   mix: MixSettings | null;
   hasVocal: boolean;
+  beatSource: 'engine' | 'ai' | null;
 }
 
 type BlobKind = 'recording' | 'beat' | 'vocal';

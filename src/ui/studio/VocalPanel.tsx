@@ -34,6 +34,7 @@ function VocalRecorder() {
   const setInputGain = useStore((s) => s.setInputGain);
   const hasVocal = useStore((s) => !!s.vocalRawBuffer);
   const deleteVocal = useStore((s) => s.deleteVocal);
+  const cancelVocal = useStore((s) => s.cancelVocalCountdown);
 
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
@@ -90,6 +91,7 @@ function VocalRecorder() {
           <Countdown onDone={begin} />
           <span className="label">Бит запустится автоматически</span>
           <LevelMeter />
+          <button className="btn btn--ghost btn--sm" onClick={cancelVocal}>Отмена</button>
         </div>
       )}
 

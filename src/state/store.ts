@@ -23,6 +23,7 @@ import {
   newProjectId, saveBlob, saveProjectMeta, type ProjectMeta,
 } from '../storage/db';
 import { newSeed } from '../lib/random';
+import { STYLES } from '../engine/styles';
 
 export type Screen = 'home' | 'studio';
 export type RecordStage = 'idle' | 'countdown' | 'recording' | 'preview';
@@ -101,6 +102,8 @@ interface AppState {
 
   startMelodyCountdown: () => Promise<void>;
   beginMelodyRecording: () => void;
+  cancelCountdown: () => void;
+  cancelVocalCountdown: () => void;
   stopMelodyRecording: () => Promise<void>;
   discardRecording: () => void;
 
@@ -267,6 +270,16 @@ export const useStore = create<AppState>((set, get) => ({
     })();
   },
 
+  cancelCountdown: () => {
+    recorder.close();
+    set({ recordStage: 'idle' });
+  },
+
+  cancelVocalCountdown: () => {
+    recorder.close();
+    set({ vocalStage: 'idle' });
+  },
+
   discardRecording: () => {
     recorder.close();
     set({ recordStage: 'idle', recordingBlob: null, recordingBuffer: null, analysis: null });
@@ -312,6 +325,12 @@ export const useStore = create<AppState>((set, get) => ({
 
       setGen('Композиция', 0.25);
       const score = compose(analysis, genOptions);
+
+      // автоназвание нового проекта
+      if (get().projectName === 'Новый трек') {
+        const styleLabel = STYLES.find((s) => s.id === score.styleUsed)?.label ?? 'Трек';
+        set({ projectName: `${styleLabel} · ${score.bpm} BPM` });
+      }
 
       // AI-режим (опционально)
       if (st.ai.enabled && st.ai.consent) {
@@ -550,7 +569,7 @@ export const useStore = create<AppState>((set, get) => ({
       );
       const rate = VERSION_RATES[version];
       const final = await renderVarispeed(mixdown, rate);
-      const blob = encodeBuffer(final, format);
+      const blob = await encodeBuffer(final, format);
       const name = st.projectName.replace(/[^\p{L}\p{N}\-_ ]/gu, '').trim() || 'track';
       const suffix = version === 'original' ? '' : `-${version}`;
       const ext = format.startsWith('wav') ? 'wav' : 'mp3';
@@ -574,7 +593,7 @@ export const useStore = create<AppState>((set, get) => ({
     set({ exporting: `stem-${group}` });
     try {
       const buffer = await renderScore(st.score, { groups: [group] });
-      const blob = encodeBuffer(buffer, format);
+      const blob = await encodeBuffer(buffer, format);
       const name = st.projectName.replace(/[^\p{L}\p{N}\-_ ]/gu, '').trim() || 'track';
       const ext = format.startsWith('wav') ? 'wav' : 'mp3';
       downloadBlob(blob, `${name}-stem-${group}.${ext}`);
@@ -621,6 +640,7 @@ export const useStore = create<AppState>((set, get) => ({
       clip: st.clip,
       mix: st.mix,
       hasVocal: !!st.vocalRawBlob,
+      beatSource: st.beatSource,
     };
     await saveProjectMeta(meta);
     if (st.recordingBlob) await saveBlob(id, 'recording', st.recordingBlob);
@@ -667,7 +687,7 @@ export const useStore = create<AppState>((set, get) => ({
       score,
       beatBuffer,
       beatBlob: beatBlob ?? null,
-      beatSource: score ? 'engine' : beatBuffer ? 'ai' : null,
+      beatSource: meta.beatSource ?? (score ? 'engine' : beatBuffer ? 'ai' : null),
       vocalRawBlob: vocalBlob ?? null,
       vocalRawBuffer,
       vocalProcessedBuffer: null,

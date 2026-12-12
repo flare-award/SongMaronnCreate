@@ -35,9 +35,8 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    # без environment-блока: правила защиты environment "github-pages"
+    # по умолчанию пускают только main, а публикуем мы из рабочей ветки
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4

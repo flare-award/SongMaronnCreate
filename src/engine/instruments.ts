@@ -1,8 +1,11 @@
 /**
  * Синтез инструментов на Web Audio (работает и в OfflineAudioContext).
- * Ни одного сэмпла — всё генерируется: 808, кики, снейры, хэты, пэды, беллы, плаки.
+ * Ни одного сэмпла — всё генерируется. Тембры задаются палитрой (palette.ts),
+ * которая различается от трека к треку.
  */
 import { midiToFreq } from '../lib/theory';
+import type { BassTone, ClapTone, HatTone, KickTone, SnareTone, PadTone, LeadTone } from './palette';
+import type { PadType, LeadType } from './styles';
 
 const noiseCache = new WeakMap<BaseAudioContext, AudioBuffer>();
 
@@ -18,6 +21,33 @@ export function getNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
       d[i] = (seed / 2147483648 - 1) * 0.999;
     }
     noiseCache.set(ctx, buf);
+  }
+  return buf;
+}
+
+/**
+ * Металлический буфер хэта: сумма негармонических квадратных парциалов (как в 808)
+ * с примесью шума. Генерируется один раз на рендер из seed палитры.
+ */
+export function makeHatBuffer(ctx: BaseAudioContext, tone: HatTone, seedIn = 1337): AudioBuffer {
+  const sr = ctx.sampleRate;
+  const len = Math.floor(sr * 0.7);
+  const buf = ctx.createBuffer(1, len, sr);
+  const d = buf.getChannelData(0);
+  let seed = seedIn >>> 0 || 1337;
+  const base = 3200 + (tone.ringRatio - 1.3) * 1800;
+  const ratios = [1, tone.ringRatio, tone.ringRatio * 1.42, 2.09, tone.ringRatio * 2.9, 3.76];
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    let metal = 0;
+    for (let k = 0; k < ratios.length; k++) {
+      const ph = base * ratios[k] * t;
+      metal += Math.sign(Math.sin(2 * Math.PI * ph)) * (1 - k / ratios.length * 0.5);
+    }
+    metal /= ratios.length;
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const noise = seed / 2147483648 - 1;
+    d[i] = metal * tone.metallic + noise * (1 - tone.metallic * 0.7);
   }
   return buf;
 }
@@ -50,74 +80,78 @@ function env(ctx: BaseAudioContext, t: number, a: number, peak: number, decay: n
 
 /* ------------------------------ Ударные ------------------------------ */
 
-export function playKick(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number) {
+export function playKick(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number, k: KickTone) {
   const osc = ctx.createOscillator();
   osc.type = 'sine';
-  osc.frequency.setValueAtTime(160, t);
-  osc.frequency.exponentialRampToValueAtTime(48, t + 0.045);
-  osc.frequency.exponentialRampToValueAtTime(36, t + 0.2);
-  const g = env(ctx, t, 0.002, vel, 0.5);
-  const sat = makeSaturator(ctx, 0.4);
+  osc.frequency.setValueAtTime(k.f0, t);
+  osc.frequency.exponentialRampToValueAtTime(k.f1 * 1.3, t + 0.045);
+  osc.frequency.exponentialRampToValueAtTime(k.f1, t + 0.2);
+  const g = env(ctx, t, 0.002, vel, k.decay);
+  const sat = makeSaturator(ctx, k.sat);
   osc.connect(g).connect(sat).connect(dest);
-  // клик
   const click = ctx.createBufferSource();
   click.buffer = getNoiseBuffer(ctx);
   const hp = ctx.createBiquadFilter();
   hp.type = 'highpass';
-  hp.frequency.value = 1200;
-  const cg = env(ctx, t, 0.001, vel * 0.35, 0.025);
+  hp.frequency.value = 1100 + k.click * 900;
+  const cg = env(ctx, t, 0.001, vel * k.click * 0.7, 0.025);
   click.connect(hp).connect(cg).connect(dest);
-  osc.start(t); osc.stop(t + 0.6);
+  osc.start(t); osc.stop(t + k.decay + 0.2);
   click.start(t, 0.1, 0.03);
 }
 
-export function playSnare(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number) {
+export function playSnare(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number, s: SnareTone) {
   const noise = ctx.createBufferSource();
   noise.buffer = getNoiseBuffer(ctx);
   const bp = ctx.createBiquadFilter();
   bp.type = 'bandpass';
-  bp.frequency.value = 2400;
-  bp.Q.value = 0.6;
-  const ng = env(ctx, t, 0.001, vel * 0.8, 0.22);
+  bp.frequency.value = s.bpFreq;
+  bp.Q.value = s.q;
+  const ng = env(ctx, t, 0.001, vel * 0.8, s.decay);
   noise.connect(bp).connect(ng).connect(dest);
   const osc = ctx.createOscillator();
   osc.type = 'triangle';
-  osc.frequency.setValueAtTime(210, t);
-  osc.frequency.exponentialRampToValueAtTime(150, t + 0.08);
-  const og = env(ctx, t, 0.001, vel * 0.5, 0.1);
+  osc.frequency.setValueAtTime(s.tone * 1.3, t);
+  osc.frequency.exponentialRampToValueAtTime(s.tone * 0.85, t + 0.08);
+  const og = env(ctx, t, 0.001, vel * s.toneMix, s.decay * 0.5);
   osc.connect(og).connect(dest);
-  noise.start(t, 0.3, 0.3);
-  osc.start(t); osc.stop(t + 0.25);
+  noise.start(t, 0.3, s.decay + 0.15);
+  osc.start(t); osc.stop(t + s.decay + 0.1);
 }
 
-export function playClap(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number) {
-  for (let i = 0; i < 3; i++) {
+export function playClap(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number, c: ClapTone) {
+  for (let i = 0; i < c.bursts; i++) {
     const noise = ctx.createBufferSource();
     noise.buffer = getNoiseBuffer(ctx);
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = 1400 + i * 300;
+    bp.frequency.value = c.freq + i * 280;
     bp.Q.value = 1.6;
-    const tt = t + i * 0.011;
-    const g = env(ctx, tt, 0.001, vel * (i === 2 ? 0.85 : 0.4), i === 2 ? 0.28 : 0.05);
+    const last = i === c.bursts - 1;
+    const tt = t + i * (c.spreadMs / 1000);
+    const g = env(ctx, tt, 0.001, vel * (last ? 0.85 : 0.4), last ? c.decay : 0.05);
     noise.connect(bp).connect(g).connect(dest);
     noise.start(tt, 0.5 + i * 0.07, 0.35);
   }
 }
 
-export function playHat(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number, open = false) {
-  const noise = ctx.createBufferSource();
-  noise.buffer = getNoiseBuffer(ctx);
+export function playHat(
+  ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number,
+  h: HatTone, hatBuffer: AudioBuffer, open = false,
+) {
+  const src = ctx.createBufferSource();
+  src.buffer = hatBuffer;
   const hp = ctx.createBiquadFilter();
   hp.type = 'highpass';
-  hp.frequency.value = 7800;
+  hp.frequency.value = h.hpf;
   const peak = ctx.createBiquadFilter();
   peak.type = 'peaking';
-  peak.frequency.value = 10000;
+  peak.frequency.value = Math.min(16000, h.hpf * 1.4);
   peak.gain.value = 4;
-  const g = env(ctx, t, 0.001, vel * 0.5, open ? 0.35 : 0.045);
-  noise.connect(hp).connect(peak).connect(g).connect(dest);
-  noise.start(t, 0.8, open ? 0.5 : 0.08);
+  const dur = open ? h.openDecay : h.decay;
+  const g = env(ctx, t, 0.001, vel * 0.5, dur);
+  src.connect(hp).connect(peak).connect(g).connect(dest);
+  src.start(t, 0.05, dur + 0.08);
 }
 
 export function playRim(ctx: BaseAudioContext, dest: AudioNode, t: number, vel: number) {
@@ -149,32 +183,58 @@ export function playShaker(ctx: BaseAudioContext, dest: AudioNode, t: number, ve
 
 export function play808(
   ctx: BaseAudioContext, dest: AudioNode, t: number, dur: number,
-  midi: number, vel: number, glideToMidi?: number,
+  midi: number, vel: number, b: BassTone, glideToMidi?: number,
 ) {
   const f = midiToFreq(midi);
   const osc = ctx.createOscillator();
   osc.type = 'sine';
-  osc.frequency.setValueAtTime(f * 2.2, t);
+  osc.frequency.setValueAtTime(f * (1 + b.punch), t);
   osc.frequency.exponentialRampToValueAtTime(f, t + 0.03);
   if (glideToMidi !== undefined && glideToMidi !== midi) {
     osc.frequency.setValueAtTime(f, t + Math.max(0.05, dur - 0.12));
     osc.frequency.exponentialRampToValueAtTime(midiToFreq(glideToMidi), t + dur);
   }
-  const sat = makeSaturator(ctx, 0.7);
+  const sat = makeSaturator(ctx, b.sat);
   const lp = ctx.createBiquadFilter();
   lp.type = 'lowpass';
-  lp.frequency.value = 900;
+  lp.frequency.value = b.cutoff;
   const g = ctx.createGain();
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.linearRampToValueAtTime(vel, t + 0.008);
-  g.gain.setValueAtTime(vel, t + Math.max(0.02, dur - 0.05));
-  g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.08);
+  g.gain.linearRampToValueAtTime(vel * (1 - b.subBlend * 0.4), t + 0.008);
+  g.gain.setValueAtTime(vel * (1 - b.subBlend * 0.4), t + Math.max(0.02, dur - 0.05));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur + b.release);
   osc.connect(sat).connect(lp).connect(g).connect(dest);
-  osc.start(t);
-  osc.stop(t + dur + 0.15);
+  osc.start(t); osc.stop(t + dur + b.release + 0.1);
+
+  // чистый суб-слой
+  if (b.subBlend > 0.05) {
+    const sub = ctx.createOscillator();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(f, t);
+    if (glideToMidi !== undefined && glideToMidi !== midi) {
+      sub.frequency.setValueAtTime(f, t + Math.max(0.05, dur - 0.12));
+      sub.frequency.exponentialRampToValueAtTime(midiToFreq(glideToMidi), t + dur);
+    }
+    const sg = ctx.createGain();
+    sg.gain.setValueAtTime(0.0001, t);
+    sg.gain.linearRampToValueAtTime(vel * b.subBlend * 0.6, t + 0.012);
+    sg.gain.setValueAtTime(vel * b.subBlend * 0.6, t + Math.max(0.02, dur - 0.05));
+    sg.gain.exponentialRampToValueAtTime(0.0001, t + dur + b.release);
+    sub.connect(sg).connect(dest);
+    sub.start(t); sub.stop(t + dur + b.release + 0.1);
+  }
+  // 2-я гармоника — читаемость на маленьких колонках
+  if (b.harmonic > 0.03) {
+    const h = ctx.createOscillator();
+    h.type = 'sine';
+    h.frequency.value = f * 2;
+    const hg = env(ctx, t, 0.01, vel * b.harmonic * 0.5, Math.min(0.4, dur));
+    h.connect(hg).connect(dest);
+    h.start(t); h.stop(t + dur + 0.1);
+  }
 }
 
-export function playRoundBass(ctx: BaseAudioContext, dest: AudioNode, t: number, dur: number, midi: number, vel: number) {
+export function playRoundBass(ctx: BaseAudioContext, dest: AudioNode, t: number, dur: number, midi: number, vel: number, b: BassTone) {
   const f = midiToFreq(midi);
   const osc = ctx.createOscillator();
   osc.type = 'triangle';
@@ -184,8 +244,8 @@ export function playRoundBass(ctx: BaseAudioContext, dest: AudioNode, t: number,
   osc2.frequency.value = f * 0.5;
   const lp = ctx.createBiquadFilter();
   lp.type = 'lowpass';
-  lp.frequency.setValueAtTime(600, t);
-  lp.frequency.exponentialRampToValueAtTime(220, t + Math.min(0.3, dur));
+  lp.frequency.setValueAtTime(Math.max(300, b.cutoff * 0.7), t);
+  lp.frequency.exponentialRampToValueAtTime(200, t + Math.min(0.3, dur));
   const g = env(ctx, t, 0.01, vel * 0.8, dur * 0.8, 0.6, t + dur);
   osc.connect(lp); osc2.connect(lp);
   lp.connect(g).connect(dest);
@@ -193,12 +253,12 @@ export function playRoundBass(ctx: BaseAudioContext, dest: AudioNode, t: number,
   osc2.start(t); osc2.stop(t + dur + 0.2);
 }
 
-export function playReese(ctx: BaseAudioContext, dest: AudioNode, t: number, dur: number, midi: number, vel: number) {
+export function playReese(ctx: BaseAudioContext, dest: AudioNode, t: number, dur: number, midi: number, vel: number, b: BassTone) {
   const f = midiToFreq(midi);
   const g = env(ctx, t, 0.02, vel * 0.5, dur, 0.7, t + dur);
   const lp = ctx.createBiquadFilter();
   lp.type = 'lowpass';
-  lp.frequency.value = 500;
+  lp.frequency.value = Math.max(300, b.cutoff * 0.6);
   for (const det of [-12, 12]) {
     const o = ctx.createOscillator();
     o.type = 'sawtooth';
@@ -219,39 +279,34 @@ export function playReese(ctx: BaseAudioContext, dest: AudioNode, t: number, dur
 
 /* ------------------------------ Гармония ------------------------------ */
 
-export type PadFlavor = 'dark' | 'warm' | 'airy' | 'keys' | 'choir';
-
 export function playPad(
   ctx: BaseAudioContext, dest: AudioNode, t: number, dur: number,
-  midis: number[], vel: number, flavor: PadFlavor, width: number,
+  midis: number[], vel: number, tone: PadTone, width: number,
 ) {
-  const out = ctx.createGain();
-  out.gain.value = 1;
+  const flavor: PadType = tone.flavor;
   const lp = ctx.createBiquadFilter();
   lp.type = 'lowpass';
-  lp.frequency.value = flavor === 'dark' ? 950 : flavor === 'warm' ? 1600 : flavor === 'choir' ? 1300 : 2600;
+  lp.frequency.value = tone.cutoff;
   lp.Q.value = 0.4;
   const g = ctx.createGain();
-  const attack = flavor === 'keys' ? 0.01 : 0.35;
+  const attack = flavor === 'keys' ? 0.01 : tone.attack;
+  const level = vel * 0.3 * tone.level;
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.linearRampToValueAtTime(vel * 0.3, t + attack);
-  g.gain.setValueAtTime(vel * 0.3, t + Math.max(attack, dur - 0.4));
+  g.gain.linearRampToValueAtTime(level, t + attack);
+  g.gain.setValueAtTime(level, t + Math.max(attack, dur - 0.4));
   g.gain.linearRampToValueAtTime(0.0001, t + dur + 0.3);
   lp.connect(g).connect(dest);
 
   for (let i = 0; i < midis.length; i++) {
     const midi = midis[i];
     const f = midiToFreq(midi);
-    const panners: AudioNode[] = [];
     const makePan = (p: number) => {
       const pan = ctx.createStereoPanner();
       pan.pan.value = p * width;
       pan.connect(lp);
-      panners.push(pan);
       return pan;
     };
     if (flavor === 'keys') {
-      // электропиано: синус + лёгкая 2-я гармоника, короче сустейн
       const o1 = ctx.createOscillator();
       o1.type = 'sine';
       o1.frequency.value = f;
@@ -271,9 +326,8 @@ export function playPad(
       o1.start(t); o1.stop(t + dur + 0.3);
       o2.start(t); o2.stop(t + dur + 0.3);
     } else {
-      // detuned saw/triangle стек
       const types: OscillatorType[] = flavor === 'airy' ? ['sawtooth', 'triangle'] : ['sawtooth', 'sawtooth'];
-      const dets = [-9, 9];
+      const dets = [-tone.detune, tone.detune];
       for (let v = 0; v < 2; v++) {
         const o = ctx.createOscillator();
         o.type = flavor === 'choir' ? 'sawtooth' : types[v];
@@ -286,7 +340,6 @@ export function playPad(
         o.start(t); o.stop(t + dur + 0.4);
       }
       if (flavor === 'choir') {
-        // формантный намёк: узкий bandpass поверх
         const o = ctx.createOscillator();
         o.type = 'sawtooth';
         o.frequency.value = f;
@@ -300,32 +353,40 @@ export function playPad(
         o.start(t); o.stop(t + dur + 0.4);
       }
     }
-    void panners;
   }
 }
 
 /* ------------------------------ Лиды ------------------------------ */
 
-export type LeadFlavor = 'bell' | 'pluck' | 'saw' | 'flute' | 'keys' | 'darksynth';
-
 export function playLead(
   ctx: BaseAudioContext, dest: AudioNode, t: number, dur: number,
-  midi: number, vel: number, flavor: LeadFlavor,
+  midi: number, vel: number, flavor: LeadType, tone?: LeadTone,
 ) {
   const f = midiToFreq(midi);
+  const bright = tone?.brightness ?? 1;
+  const level = tone?.level ?? 1;
+  const addVibrato = (osc: OscillatorNode) => {
+    if (!tone || tone.vibrato < 0.08) return;
+    const vib = ctx.createOscillator();
+    vib.frequency.value = 4.8 + tone.vibrato * 2;
+    const vg = ctx.createGain();
+    vg.gain.value = f * 0.009 * tone.vibrato;
+    vib.connect(vg).connect(osc.frequency);
+    vib.start(t + 0.12); vib.stop(t + dur + 1);
+  };
   switch (flavor) {
     case 'bell': {
-      // FM-колокольчик (Aarne-эстетика): ratio 3.5, быстрый спад модулятора
       const mod = ctx.createOscillator();
       mod.frequency.value = f * 3.5;
       const modG = ctx.createGain();
-      modG.gain.setValueAtTime(f * 2.2, t);
+      modG.gain.setValueAtTime(f * 2.2 * bright, t);
       modG.gain.setTargetAtTime(f * 0.1, t, 0.12);
       const car = ctx.createOscillator();
       car.type = 'sine';
       car.frequency.value = f;
       mod.connect(modG).connect(car.frequency);
-      const g = env(ctx, t, 0.002, vel * 0.5, Math.max(0.7, dur));
+      addVibrato(car);
+      const g = env(ctx, t, 0.002, vel * 0.5 * level, Math.max(0.7, dur));
       car.connect(g).connect(dest);
       mod.start(t); mod.stop(t + dur + 1.2);
       car.start(t); car.stop(t + dur + 1.2);
@@ -341,10 +402,11 @@ export function playLead(
       o2.detune.value = 8;
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(Math.min(14000, f * 9), t);
+      lp.frequency.setValueAtTime(Math.min(14000, f * 9 * bright), t);
       lp.frequency.exponentialRampToValueAtTime(Math.max(500, f * 1.3), t + 0.16);
       lp.Q.value = 2.5;
-      const g = env(ctx, t, 0.002, vel * 0.4, Math.max(0.35, dur * 0.7));
+      addVibrato(o);
+      const g = env(ctx, t, 0.002, vel * 0.4 * level, Math.max(0.35, dur * 0.7));
       const g2 = ctx.createGain();
       g2.gain.value = 0.4;
       o.connect(lp);
@@ -357,14 +419,15 @@ export function playLead(
     case 'saw': {
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(1200, t);
-      lp.frequency.linearRampToValueAtTime(3800, t + Math.min(0.3, dur / 2));
-      const g = env(ctx, t, 0.02, vel * 0.3, dur, 0.75, t + dur);
+      lp.frequency.setValueAtTime(1200 * bright, t);
+      lp.frequency.linearRampToValueAtTime(3800 * bright, t + Math.min(0.3, dur / 2));
+      const g = env(ctx, t, 0.02, vel * 0.3 * level, dur, 0.75, t + dur);
       for (const det of [-10, 0, 10]) {
         const o = ctx.createOscillator();
         o.type = 'sawtooth';
         o.frequency.value = f;
         o.detune.value = det;
+        if (det === 0) addVibrato(o);
         o.connect(lp);
         o.start(t); o.stop(t + dur + 0.3);
       }
@@ -394,7 +457,7 @@ export function playLead(
       bp.Q.value = 8;
       const bg = ctx.createGain();
       bg.gain.value = 0.06;
-      const g = env(ctx, t, 0.06, vel * 0.45, dur, 0.8, t + dur);
+      const g = env(ctx, t, 0.06, vel * 0.45 * level, dur, 0.8, t + dur);
       o.connect(g);
       o2.connect(g2).connect(g);
       breath.connect(bp).connect(bg).connect(g);
@@ -414,14 +477,15 @@ export function playLead(
       o2.frequency.value = f * 2;
       const o3 = ctx.createOscillator();
       o3.type = 'sine';
-      o3.frequency.value = f * 14.1;
+      o3.frequency.value = Math.min(15000, f * 14.1);
       const g2 = ctx.createGain();
-      g2.gain.setValueAtTime(0.4, t);
+      g2.gain.setValueAtTime(0.4 * bright, t);
       g2.gain.setTargetAtTime(0.03, t, 0.3);
       const g3 = ctx.createGain();
       g3.gain.setValueAtTime(0.12, t);
       g3.gain.setTargetAtTime(0.0001, t, 0.03);
-      const g = env(ctx, t, 0.003, vel * 0.5, Math.max(0.8, dur));
+      addVibrato(o1);
+      const g = env(ctx, t, 0.003, vel * 0.5 * level, Math.max(0.8, dur));
       o1.connect(g);
       o2.connect(g2).connect(g);
       o3.connect(g3).connect(g);
@@ -432,19 +496,19 @@ export function playLead(
       break;
     }
     case 'darksynth': {
-      // тёмный широкий синт (Kai Angel / Madk1d эстетика)
       const lp = ctx.createBiquadFilter();
       lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(900, t);
-      lp.frequency.exponentialRampToValueAtTime(2200, t + 0.08);
-      lp.frequency.exponentialRampToValueAtTime(700, t + Math.max(0.3, dur));
+      lp.frequency.setValueAtTime(900 * bright, t);
+      lp.frequency.exponentialRampToValueAtTime(2200 * bright, t + 0.08);
+      lp.frequency.exponentialRampToValueAtTime(700 * bright, t + Math.max(0.3, dur));
       lp.Q.value = 1.2;
-      const g = env(ctx, t, 0.01, vel * 0.38, Math.max(0.5, dur * 0.9));
+      const g = env(ctx, t, 0.01, vel * 0.38 * level, Math.max(0.5, dur * 0.9));
       for (const [det, pan] of [[-14, -0.4], [0, 0], [14, 0.4]] as const) {
         const o = ctx.createOscillator();
         o.type = 'sawtooth';
         o.frequency.value = f;
         o.detune.value = det;
+        if (det === 0) addVibrato(o);
         const pn = ctx.createStereoPanner();
         pn.pan.value = pan;
         o.connect(pn).connect(lp);

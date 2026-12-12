@@ -5,9 +5,11 @@
  */
 import type { Score, ScoreEvent, TrackGroup } from './compose';
 import {
-  play808, playClap, playCrackle, playHat, playImpact, playKick, playLead,
+  makeHatBuffer, play808, playClap, playCrackle, playHat, playImpact, playKick, playLead,
   playPad, playReese, playRim, playRiser, playRoundBass, playShaker, playSnare, playSubDrop,
 } from './instruments';
+import { buildPalette, type Palette } from './palette';
+import { mulberry32 } from '../lib/random';
 
 export const RENDER_SAMPLE_RATE = 44100;
 
@@ -25,11 +27,11 @@ export interface RenderOptions {
   onProgress?: (p: number) => void;
 }
 
-function makeReverbIR(ctx: BaseAudioContext, seconds: number, decay: number): AudioBuffer {
+function makeReverbIR(ctx: BaseAudioContext, seconds: number, decay: number, seedIn = 22222): AudioBuffer {
   const sr = ctx.sampleRate;
   const len = Math.floor(sr * seconds);
   const buf = ctx.createBuffer(2, len, sr);
-  let seed = 22222;
+  let seed = seedIn >>> 0 || 22222;
   for (let ch = 0; ch < 2; ch++) {
     const d = buf.getChannelData(ch);
     for (let i = 0; i < len; i++) {
@@ -46,6 +48,12 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
   const length = Math.ceil(score.durationSec * sr);
   const ctx = new OfflineAudioContext(2, length, sr);
   const include = new Set<TrackGroup>(opts.groups ?? ['drums', 'bass', 'harmony', 'lead', 'fx']);
+
+  // палитра тембров; для проектов, сохранённых старой версией, строим из seed
+  const pal: Palette = score.palette ?? buildPalette(mulberry32((score.seed ?? 1) >>> 0), score.params, {
+    medianMidi: 64, density: 2, voicedRatio: 0.6,
+  });
+  const hatBuffer = makeHatBuffer(ctx, pal.hat, pal.hatSeed);
 
   /* -------- мастер-цепочка -------- */
   const master = ctx.createGain();
@@ -65,7 +73,7 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
   const highshelf = ctx.createBiquadFilter();
   highshelf.type = 'highshelf';
   highshelf.frequency.value = 9000;
-  highshelf.gain.value = 1.5;
+  highshelf.gain.value = pal.airDb;
   master.connect(highshelf).connect(busComp).connect(limiter).connect(ctx.destination);
 
   /* -------- групповые шины -------- */
@@ -79,9 +87,9 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
 
   /* -------- реверб-сенды -------- */
   const verb = ctx.createConvolver();
-  verb.buffer = makeReverbIR(ctx, 2.2, 3.2);
+  verb.buffer = makeReverbIR(ctx, pal.reverb.size, 3.2, pal.hatSeed);
   const verbGain = ctx.createGain();
-  verbGain.gain.value = 0.9;
+  verbGain.gain.value = pal.reverb.amount;
   verb.connect(verbGain).connect(master);
 
   const leadSend = ctx.createGain();
@@ -133,24 +141,24 @@ export async function renderScore(score: Score, opts: RenderOptions = {}): Promi
     const dest = groups[e.group];
     const vel = e.velocity;
     switch (e.instrument) {
-      case 'kick': playKick(ctx, dest, t, vel); break;
-      case 'snare': playSnare(ctx, dest, t, vel); break;
-      case 'clap': playClap(ctx, dest, t, vel); break;
-      case 'hat': playHat(ctx, dest, t, vel, false); break;
-      case 'openhat': playHat(ctx, dest, t, vel, true); break;
+      case 'kick': playKick(ctx, dest, t, vel, pal.kick); break;
+      case 'snare': playSnare(ctx, dest, t, vel, pal.snare); break;
+      case 'clap': playClap(ctx, dest, t, vel, pal.clap); break;
+      case 'hat': playHat(ctx, dest, t, vel, pal.hat, hatBuffer, false); break;
+      case 'openhat': playHat(ctx, dest, t, vel, pal.hat, hatBuffer, true); break;
       case 'rim': playRim(ctx, dest, t, vel); break;
       case 'shaker': playShaker(ctx, dest, t, vel); break;
       case 'bass808':
-        play808(ctx, dest, t, dur, e.midi!, vel, e.glide ? nextBassMidi.get(e) : undefined);
+        play808(ctx, dest, t, dur, e.midi!, vel, pal.bass, e.glide ? nextBassMidi.get(e) : undefined);
         break;
-      case 'bassround': playRoundBass(ctx, dest, t, dur, e.midi!, vel); break;
-      case 'bassreese': playReese(ctx, dest, t, dur, e.midi!, vel); break;
+      case 'bassround': playRoundBass(ctx, dest, t, dur, e.midi!, vel, pal.bass); break;
+      case 'bassreese': playReese(ctx, dest, t, dur, e.midi!, vel, pal.bass); break;
       case 'pad':
-        playPad(ctx, dest, t, dur, e.chordMidis!, vel, score.params.padType === 'none' ? 'dark' : score.params.padType, score.params.stereoWidth);
+        playPad(ctx, dest, t, dur, e.chordMidis!, vel, pal.pad, score.params.stereoWidth);
         break;
-      case 'pluckchord': playLead(ctx, dest, t, dur, e.midi!, vel, 'pluck'); break;
-      case 'lead': playLead(ctx, dest, t, dur, e.midi!, vel, score.params.leadType); break;
-      case 'counter': playLead(ctx, dest, t, dur, e.midi!, vel, score.params.leadType === 'bell' ? 'keys' : 'bell'); break;
+      case 'pluckchord': playLead(ctx, dest, t, dur, e.midi!, vel, pal.counterFlavor); break;
+      case 'lead': playLead(ctx, dest, t, dur, e.midi!, vel, pal.lead.flavor, pal.lead); break;
+      case 'counter': playLead(ctx, dest, t, dur, e.midi!, vel, pal.counterFlavor); break;
       case 'riser': if (t >= 0) playRiser(ctx, dest, t, dur, vel); break;
       case 'impact': playImpact(ctx, dest, t, vel); break;
       case 'subdrop': playSubDrop(ctx, dest, t, vel); break;
